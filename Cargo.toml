@@ -18,12 +18,12 @@ pelty-addon-sdk = { workspace = true, features = ["provisioning"] }
 pelty-provisioning = { path = "../../../crates/pelty-provisioning" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
-hmac = "0.12"
-sha2 = "0.10"
+base64 = "0.23"
+hmac = "0.13"
+sha2 = "0.11"
 hex = "0.4"
-rand = "0.8"
-md-5 = "0.10"
+rand = "0.10"
+md-5 = "0.11"
 url = "2"
 form_urlencoded = "1"
 
