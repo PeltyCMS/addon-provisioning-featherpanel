@@ -4,6 +4,7 @@
 //! `{ "success": true, "data": {…} }`.
 use pelty_provisioning::http::call;
 use pelty_provisioning::http::Method;
+use pelty_provisioning::util::enc;
 use pelty_provisioning::{
     cfg_u64, cfg_u64_or, remote_id, username, BoxFuture, Created, FieldSpec, ModuleInfo,
     ProvisionError, ProvisionResult, ProvisioningModule, ServerConn, ServiceCtx,
@@ -68,6 +69,44 @@ pub fn suspend_reason(reason: &str) -> String {
         return format!("{DEFAULT_SUSPEND_REASON}: {r}");
     }
     r
+}
+
+async fn owner_uuid(server: &ServerConn, svc: &ServiceCtx) -> ProvisionResult<String> {
+    if let Some(u) = svc
+        .module_data
+        .get("owner_uuid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(u.to_string());
+    }
+    let owner_id = svc
+        .module_data
+        .get("owner_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ProvisionError::Config("panel user not linked".into()))?;
+    let rid = remote_id(svc)?;
+    let r = call(
+        server,
+        Method::GET,
+        &format!("/api/admin/users/serverRequest/{rid}"),
+        ACCEPT,
+        None,
+    )
+    .await?;
+    r.pointer("/data/user/uuid")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            if owner_id > 0 {
+                Some(owner_id.to_string())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| ProvisionError::Config("panel user not linked".into()))
 }
 
 async fn find_or_create_user(server: &ServerConn, svc: &ServiceCtx) -> ProvisionResult<u64> {
@@ -212,10 +251,52 @@ impl ProvisioningModule for FeatherPanel {
                 .pointer("/data/server_id")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| ProvisionError::Transient("panel returned no server id".into()))?;
+            let owner_uuid = r
+                .pointer("/data/user/uuid")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             Ok(Created {
                 remote_id: id.to_string(),
-                module_data: json!({ "owner_id": owner }),
+                module_data: match owner_uuid {
+                    Some(u) => json!({ "owner_id": owner, "owner_uuid": u }),
+                    None => json!({ "owner_id": owner }),
+                },
             })
+        })
+    }
+
+    fn sso_url<'a>(
+        &'a self,
+        server: &'a ServerConn,
+        svc: &'a ServiceCtx,
+        token: &'a str,
+    ) -> BoxFuture<'a, ProvisionResult<Option<String>>> {
+        Box::pin(async move {
+            if let Some(u) = pelty_provisioning::sso::template_url(server, svc, token) {
+                return Ok(Some(u));
+            }
+            let uuid = owner_uuid(server, svc).await?;
+            let r = call(
+                server,
+                Method::POST,
+                &format!("/api/admin/users/{uuid}/sso-token"),
+                ACCEPT,
+                None,
+            )
+            .await?;
+            let tok = r
+                .pointer("/data/token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ProvisionError::Transient("panel returned no SSO token".into()))?;
+            let rid = remote_id(svc)?;
+            Ok(Some(format!(
+                "{}/auth/login?sso_login_token={}&redirect={}",
+                server.base_url.trim_end_matches('/'),
+                enc(tok),
+                enc(&format!("/server/{rid}"))
+            )))
         })
     }
 
